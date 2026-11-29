@@ -1,11 +1,11 @@
-"""Intérprete de comandos completo para Blissey OS (Prototipo 2)."""
+"""Intérprete de comandos modular para Blissey OS."""
 
 from __future__ import annotations
 
 import shlex
 
-from . import archivos, disco, kernel, memoria, procesos
-from .errores import ErrorNoExiste, ErrorSistema
+from . import archivos, disco, errores, kernel, memoria, procesos, sincronizacion
+from .errores import ErrorSistema, lanzar_error_no_existe, lanzar_error_sistema
 
 _directorios_usuario: dict[str, str] = {"admin": "/"}
 _historiales_usuario: dict[str, list[str]] = {"admin": []}
@@ -88,6 +88,58 @@ def _formatear_top() -> str:
     return f"{encabezado}\n{_formatear_ps()}"
 
 
+def _formatear_ipc() -> str:
+    """Muestra el estado de semáforos, mutexes y detección de interbloqueos."""
+    est = sincronizacion.estado_sincronizacion()
+    met = sincronizacion.metricas_sincronizacion()
+    lineas = [
+        f"=== Sincronización IPC (Interbloqueos detectados: {met['interbloqueos_detectados']} | "
+        f"Resueltos: {met['interbloqueos_resueltos']}) ==="
+    ]
+    if not est["semaforos"] and not est["mutexes"]:
+        lineas.append("Sin semáforos ni mutexes activos.")
+        return "\n".join(lineas)
+
+    for nombre, info in est["semaforos"].items():
+        lineas.append(
+            f"[Semáforo] {nombre}: valor={info['valor']} | "
+            f"poseedores={info['poseedores']} | cola_espera={info['cola_espera']}"
+        )
+    for nombre, info in est["mutexes"].items():
+        lineas.append(
+            f"[Mutex]    {nombre}: propietario={info['propietario']} | "
+            f"cola_espera={info['cola_espera']}"
+        )
+    return "\n".join(lineas)
+
+
+def _formatear_metricas_globales() -> str:
+    """Consolida los indicadores de CPU, Memoria, Disco, Archivos y Sincronización."""
+    mp = procesos.metricas_planificacion()
+    mm = memoria.metricas_memoria()
+    md = disco.metricas_disco()
+    ms = sincronizacion.metricas_sincronizacion()
+    return (
+        f"Reloj: {kernel.reloj_actual()} | CPU: {mp['utilizacion_cpu'] * 100:.1f}% "
+        f"(resp. prom: {mp['respuesta_promedio']:.2f}t, espera máx: {mp['espera_maxima']}t) | "
+        f"Mem fallos: {mm['tasa_fallos'] * 100:.1f}% ({mm['fallos_pagina']}/{mm['accesos']}) | "
+        f"Disco desp.: {md['desplazamiento_total']} | "
+        f"Deadlocks resueltos: {ms['interbloqueos_resueltos']}"
+    )
+
+
+def _formatear_bitacora_errores() -> str:
+    """Consulta directamente la bitácora centralizada en errores.py."""
+    eventos = errores.obtener_historial_errores()
+    if not eventos:
+        return "Sin errores registrados en la bitácora del sistema."
+    lineas = [f"=== Bitácora de Fallos ({len(eventos)} eventos) ==="]
+    for ev in eventos[-10:]:
+        pid_txt = f" | PID {ev['pid']}" if ev["pid"] is not None else ""
+        lineas.append(f"#{ev['id']} [{ev['tipo']} - {ev['modulo']}{pid_txt}] {ev['detalle']}")
+    return "\n".join(lineas)
+
+
 def _construir_arbol(ruta: str, usuario: str, prefijo: str = "") -> list[str]:
     """Construye las líneas del comando tree recursivamente."""
     entradas = archivos.fs_listar(ruta, usuario)
@@ -117,7 +169,7 @@ def _manejar_echo(tokens: list[str], usuario: str) -> str:
         return " ".join(tokens[1:])
 
     if idx + 1 >= len(tokens):
-        raise ErrorSistema("Falta la ruta de archivo destino en redirección echo.")
+        lanzar_error_sistema("Falta la ruta de archivo destino en redirección echo.", modulo="consola")
 
     texto = " ".join(tokens[1:idx])
     destino = _resolver_ruta(tokens[idx + 1], usuario)
@@ -126,7 +178,7 @@ def _manejar_echo(tokens: list[str], usuario: str) -> str:
 
 
 def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
-    """Ejecuta un comando de consola y captura excepciones devolviendo texto con prefijo Error:."""
+    """Ejecuta un comando delegando a su módulo y captura ErrorSistema con prefijo Error:."""
     texto = linea.strip()
     _registrar_directorio_usuario(usuario)
     _historiales_usuario.setdefault(usuario, []).append(texto)
@@ -139,7 +191,7 @@ def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
         cmd = tokens[0].lower()
         args = tokens[1:]
 
-        # --- Comandos de Archivos ---
+        # --- Comandos de Archivos (delega a archivos.py) ---
         if cmd == "pwd":
             return directorio_actual(usuario)
 
@@ -159,7 +211,7 @@ def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
                 return "\n".join(entradas)
             lineas = []
             for nombre in entradas:
-                ruta_item = f"{ruta_obj.rstrip('/')}/{nombre}" if ruta_obj != ruta_obj.rstrip("/") + "/" + nombre else ruta_obj
+                ruta_item = f"{ruta_obj.rstrip('/')}/{nombre}"
                 info = archivos.fs_info(ruta_item)
                 lineas.append(
                     f"{info['tipo'][0]} {info['modo']} {info['propietario']} "
@@ -169,19 +221,19 @@ def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
 
         if cmd in ("mkdir", "md"):
             if len(args) != 1:
-                raise ErrorSistema(f"Uso: {cmd} RUTA")
+                lanzar_error_sistema(f"Uso: {cmd} RUTA", modulo="consola")
             archivos.fs_mkdir(_resolver_ruta(args[0], usuario), usuario)
             return f"Directorio creado: {args[0]}"
 
         if cmd == "touch":
             if len(args) != 1:
-                raise ErrorSistema("Uso: touch ARCHIVO")
+                lanzar_error_sistema("Uso: touch ARCHIVO", modulo="consola")
             archivos.fs_escribir(_resolver_ruta(args[0], usuario), "", usuario, agregar=True)
             return f"Archivo actualizado: {args[0]}"
 
         if cmd in ("cat", "type"):
             if len(args) != 1:
-                raise ErrorSistema(f"Uso: {cmd} ARCHIVO")
+                lanzar_error_sistema(f"Uso: {cmd} ARCHIVO", modulo="consola")
             return archivos.fs_leer(_resolver_ruta(args[0], usuario), usuario)
 
         if cmd == "echo":
@@ -191,24 +243,24 @@ def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
             recursivo = any(a in ("-r", "-rf", "-fr") for a in args)
             objetivos = [a for a in args if not a.startswith("-")]
             if len(objetivos) != 1:
-                raise ErrorSistema(f"Uso: {cmd} [-r] RUTA")
+                lanzar_error_sistema(f"Uso: {cmd} [-r] RUTA", modulo="consola")
             archivos.fs_eliminar(_resolver_ruta(objetivos[0], usuario), usuario, recursivo=recursivo)
             return f"Eliminado: {objetivos[0]}"
 
         if cmd == "chmod":
             if len(args) != 2:
-                raise ErrorSistema("Uso: chmod MODO RUTA")
+                lanzar_error_sistema("Uso: chmod MODO RUTA", modulo="consola")
             archivos.fs_chmod(_resolver_ruta(args[1], usuario), args[0], usuario)
             return f"Permisos de {args[1]} actualizados a {args[0]}."
 
         if cmd in ("ln", "mklink"):
             if cmd == "ln":
                 if len(args) != 3 or args[0] != "-s":
-                    raise ErrorSistema("Uso: ln -s DESTINO ENLACE")
+                    lanzar_error_sistema("Uso: ln -s DESTINO ENLACE", modulo="consola")
                 destino, ruta_enlace = args[1], _resolver_ruta(args[2], usuario)
             else:
                 if len(args) != 2:
-                    raise ErrorSistema("Uso: mklink ENLACE DESTINO")
+                    lanzar_error_sistema("Uso: mklink ENLACE DESTINO", modulo="consola")
                 ruta_enlace, destino = _resolver_ruta(args[0], usuario), args[1]
             archivos.fs_enlace_simbolico(destino, ruta_enlace, usuario)
             return f"Enlace creado: {ruta_enlace} -> {destino}"
@@ -219,23 +271,23 @@ def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
             cuerpo = _construir_arbol(ruta_obj, usuario)
             return "\n".join([cabecera] + cuerpo)
 
-        # --- Comandos de Procesos ---
+        # --- Comandos de Procesos (delega a procesos.py y kernel.py) ---
         if cmd in ("ps", "tasklist"):
             return _formatear_ps()
 
         if cmd in ("run", "admitir"):
             if len(args) != 1:
-                raise ErrorSistema(f"Uso: {cmd} NOMBRE")
+                lanzar_error_sistema(f"Uso: {cmd} NOMBRE", modulo="consola")
             pid = kernel.ejecutar_desde_catalogo(args[0], usuario=usuario)
             return f"Proceso '{args[0]}' iniciado con PID {pid}."
 
         if cmd in ("kill", "taskkill"):
             if len(args) != 1:
-                raise ErrorSistema("Uso: kill PID")
+                lanzar_error_sistema("Uso: kill PID", modulo="consola")
             try:
                 pid = int(args[0])
-            except ValueError as exc:
-                raise ErrorSistema(f"PID inválido: {args[0]}") from exc
+            except ValueError:
+                lanzar_error_sistema(f"PID inválido: {args[0]}", modulo="consola")
             procesos.terminar_proceso(pid)
             return f"Proceso {pid} terminado."
 
@@ -245,17 +297,19 @@ def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
             elif len(args) == 1:
                 try:
                     n = int(args[0])
-                except ValueError as exc:
-                    raise ErrorSistema(f"Cantidad de ticks inválida: {args[0]}") from exc
+                except ValueError:
+                    lanzar_error_sistema(
+                        f"Cantidad de ticks inválida: {args[0]}", modulo="consola"
+                    )
             else:
-                raise ErrorSistema("Uso: tick [N]")
+                lanzar_error_sistema("Uso: tick [N]", modulo="consola")
             kernel.ejecutar_ticks(n)
             return f"Reloj avanzado a tick {kernel.reloj_actual()}."
 
         if cmd == "top":
             return _formatear_top()
 
-        # --- Comandos de Recursos ---
+        # --- Comandos de Recursos, Sincronización y Errores ---
         if cmd == "free":
             est = memoria.estado_memoria()
             met = memoria.metricas_memoria()
@@ -277,10 +331,32 @@ def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
                 f"Cabezal disco: {met_d['posicion_cabezal']}"
             )
 
+        if cmd in ("ipc", "sem", "sync"):
+            return _formatear_ipc()
+
+        if cmd in ("metricas", "metrics"):
+            return _formatear_metricas_globales()
+
+        if cmd in ("errores", "logs"):
+            return _formatear_bitacora_errores()
+
+        if cmd in ("load", "cargar"):
+            if len(args) != 1:
+                lanzar_error_sistema(f"Uso: {cmd} RUTA_JSON", modulo="consola")
+            kernel.cargar_escenario(args[0])
+            return f"Escenario cargado desde {args[0]}."
+
         if cmd == "whoami":
             return usuario
 
-        raise ErrorNoExiste(f"Comando no reconocido: {cmd}")
+        if cmd in ("help", "ayuda"):
+            return (
+                "Procesos : ps, run/admitir <prog>, kill <pid>, tick [N], top\n"
+                "Recursos : free, df, ipc, metricas, errores, load <escenario.json>\n"
+                "Archivos : pwd, cd, ls [-l], mkdir, touch, cat, echo > / >>, rm [-r], chmod, ln -s, tree, whoami"
+            )
+
+        lanzar_error_no_existe("comando", cmd, modulo="consola")
 
     except ErrorSistema as exc:
         return f"Error: {exc}"

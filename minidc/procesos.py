@@ -1,10 +1,15 @@
-"""Gestión de procesos, hilos múltiples y planificación por urgencia de Blissey OS (Prototipo 2)."""
+"""Gestión de procesos, hilos múltiples y planificación por urgencia de Blissey OS (Prototipo 3)."""
 
 from __future__ import annotations
 
 from typing import Optional
 
-from .errores import ErrorMemoria, ErrorNoExiste, ErrorSistema
+from .errores import (
+    ErrorMemoria,
+    ErrorSistema,
+    lanzar_error_no_existe,
+    lanzar_error_sistema,
+)
 
 ESTADOS_VALIDOS = ("NUEVO", "LISTO", "EJECUTANDO", "BLOQUEADO", "TERMINADO")
 
@@ -28,7 +33,9 @@ def _reiniciar_modulo(num_cpus: int = 1) -> None:
     global _cambios_contexto, _ticks_cpu_ocupados, _reloj_ref
 
     if num_cpus < 1:
-        raise ErrorSistema("El número de consultorios/CPUs debe ser al menos 1.")
+        lanzar_error_sistema(
+            "El número de consultorios/CPUs debe ser al menos 1.", modulo="procesos"
+        )
 
     _procesos = {}
     _cola_listos = []
@@ -51,7 +58,7 @@ def _normalizar_programa(programa: list) -> list[tuple]:
     resultado = []
     for inst in programa:
         if not isinstance(inst, (list, tuple)) or len(inst) < 2:
-            raise ErrorSistema(f"Instrucción inválida en programa: {inst!r}")
+            lanzar_error_sistema(f"Instrucción inválida en programa: {inst!r}", modulo="procesos")
         op = str(inst[0]).upper()
         arg = inst[1]
         if op in ("CPU", "ES", "MEM"):
@@ -59,7 +66,7 @@ def _normalizar_programa(programa: list) -> list[tuple]:
         elif op in ("WAIT", "SIGNAL"):
             resultado.append((op, str(arg)))
         else:
-            raise ErrorSistema(f"Código de operación desconocido: {op}")
+            lanzar_error_sistema(f"Código de operación desconocido: {op}", modulo="procesos")
     return resultado
 
 
@@ -97,14 +104,16 @@ def _ordenar_cola_listos() -> None:
 
 def _obtener_pcb(pid: int) -> dict:
     if pid not in _procesos:
-        raise ErrorNoExiste(f"El proceso con PID {pid} no existe.")
+        lanzar_error_no_existe("proceso con PID", pid, modulo="procesos")
     return _procesos[pid]
 
 
 def _cambiar_estado(pcb: dict, nuevo_estado: str) -> None:
     """Centraliza las transiciones de estado del proceso."""
     if nuevo_estado not in ESTADOS_VALIDOS:
-        raise ErrorSistema(f"Estado de proceso inválido: {nuevo_estado}")
+        lanzar_error_sistema(
+            f"Estado de proceso inválido: {nuevo_estado}", modulo="procesos", pid=pcb["pid"]
+        )
     estado_anterior = pcb["estado"]
     if estado_anterior == nuevo_estado:
         return
@@ -181,20 +190,26 @@ def crear_hilo(pid: int, programa: list) -> int:
     global _siguiente_tid
     pcb = _obtener_pcb(pid)
     if pcb["estado"] == "TERMINADO":
-        raise ErrorSistema(f"No se pueden crear hilos en el proceso terminado {pid}.")
+        lanzar_error_sistema(
+            f"No se pueden crear hilos en el proceso terminado {pid}.", modulo="procesos", pid=pid
+        )
 
     tid = _siguiente_tid
     _siguiente_tid += 1
     nuevo_hilo = _crear_estructura_hilo(tid, programa)
     pcb["hilos"].append(nuevo_hilo)
 
-    if pcb["estado"] == "BLOQUEADO" and pcb["motivo_bloqueo"] is None and nuevo_hilo["estado"] == "LISTO":
+    if (
+        pcb["estado"] == "BLOQUEADO"
+        and pcb["motivo_bloqueo"] is None
+        and nuevo_hilo["estado"] == "LISTO"
+    ):
         _cambiar_estado(pcb, "LISTO")
     return tid
 
 
 def _liberar_recursos_proceso(pid: int) -> None:
-    """Libera memoria y recursos de sincronización asociados al proceso al terminar."""
+    """Delega a memoria y sincronización la liberación de todos los recursos del proceso."""
     from . import memoria, sincronizacion
 
     memoria.liberar_memoria(pid)
@@ -202,7 +217,7 @@ def _liberar_recursos_proceso(pid: int) -> None:
 
 
 def terminar_proceso(pid: int) -> None:
-    """Finaliza un proceso y todos sus hilos, liberando memoria y semáforos."""
+    """Finaliza un proceso y todos sus hilos, delegando la liberación de recursos."""
     pcb = _obtener_pcb(pid)
     if pcb["estado"] == "TERMINADO":
         return
@@ -277,8 +292,8 @@ def _seleccionar_hilo_ejecutable(pcb: dict) -> Optional[dict]:
 
 
 def _avanzar_instrucciones_hilo(pcb: dict, hilo: dict) -> None:
-    """Ejecuta instrucciones no bloqueantes del hilo o inicia bloqueo por E/S o fallo de página."""
-    from . import disco, memoria
+    """Delega cada instrucción al subsistema pertinente (disco, memoria o sincronización)."""
+    from . import disco, memoria, sincronizacion
 
     while pcb["estado"] != "TERMINADO" and hilo["ip"] < len(hilo["programa"]):
         op, arg = hilo["programa"][hilo["ip"]]
@@ -305,8 +320,23 @@ def _avanzar_instrucciones_hilo(pcb: dict, hilo: dict) -> None:
                 hilo["estado"] = "BLOQUEADO"
                 bloquear_proceso(pcb["pid"], ticks_bloqueo=5, motivo="MEM")
                 return
-        elif op in ("WAIT", "SIGNAL"):
+        elif op == "WAIT":
             hilo["ip"] += 1
+            try:
+                adquirido = sincronizacion.wait_semaforo(str(arg), pcb["pid"])
+            except ErrorSistema:
+                terminar_proceso(pcb["pid"])
+                return
+            if not adquirido:
+                hilo["estado"] = "BLOQUEADO"
+                return
+        elif op == "SIGNAL":
+            hilo["ip"] += 1
+            try:
+                sincronizacion.signal_semaforo(str(arg), pcb["pid"])
+            except ErrorSistema:
+                terminar_proceso(pcb["pid"])
+                return
         else:
             hilo["ip"] += 1
 
@@ -443,7 +473,7 @@ def cola_listos() -> list[int]:
 def proceso_en_ejecucion(cpu: int = 0) -> Optional[int]:
     """Devuelve el PID en ejecución en la CPU indicada, o None si está libre."""
     if cpu < 0 or cpu >= len(_cpus):
-        raise ErrorSistema(f"Índice de CPU inválido: {cpu}")
+        lanzar_error_sistema(f"Índice de CPU inválido: {cpu}", modulo="procesos")
     return _cpus[cpu]
 
 

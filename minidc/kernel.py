@@ -1,12 +1,12 @@
-"""Núcleo y reloj discreto de Blissey OS (Integración Prototipo 2)."""
+"""Núcleo y reloj discreto de Blissey OS (Orquestador modular)."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from . import archivos, consola, disco, memoria, procesos, sincronizacion
-from .errores import ErrorNoExiste, ErrorSistema, ErrorYaExiste
+from . import archivos, consola, disco, errores, memoria, procesos, sincronizacion
+from .errores import ErrorYaExiste, lanzar_error_no_existe, lanzar_error_sistema
 
 _CONFIG_DEFECTO = {
     "num_cpus": 1,
@@ -41,6 +41,7 @@ def iniciar_sistema(config: dict) -> None:
     _sistema_iniciado = True
     _ultimo_resumen_metricas = {}
 
+    errores.limpiar_historial_errores()
     procesos._reiniciar_modulo(num_cpus=int(cfg["num_cpus"]))
     memoria._reiniciar_modulo(
         marcos_fisicos=int(cfg["marcos_fisicos"]),
@@ -73,7 +74,7 @@ def _procesar_llegadas_hasta(tick_objetivo: int) -> None:
 def ejecutar_desde_catalogo(nombre_programa: str, usuario: str = "admin") -> int:
     """Admite un nuevo proceso tomando su definición del catálogo del escenario."""
     if nombre_programa not in _catalogo_escenario:
-        raise ErrorNoExiste(f"El programa '{nombre_programa}' no existe en el catálogo.")
+        lanzar_error_no_existe("programa en el catálogo", nombre_programa, modulo="kernel")
 
     spec = _catalogo_escenario[nombre_programa]
     memoria_bytes = int(spec.get("memoria_bytes", spec.get("memoria bytes", 4096)))
@@ -97,7 +98,7 @@ def cargar_escenario(ruta_json: str) -> None:
 
     ruta = Path(ruta_json)
     if not ruta.exists():
-        raise ErrorNoExiste(f"El archivo de escenario no existe: {ruta_json}")
+        lanzar_error_no_existe("archivo de escenario", ruta_json, modulo="kernel")
 
     with ruta.open("r", encoding="utf-8") as archivo:
         datos = json.load(archivo)
@@ -140,42 +141,44 @@ def cargar_escenario(ruta_json: str) -> None:
 
 
 def tick() -> None:
-    """Ejecuta el ciclo determinista de 7 pasos de Blissey OS."""
+    """Ejecuta el ciclo determinista de 7 pasos delegando cada fase a su módulo."""
     global _reloj, _ultimo_resumen_metricas
 
     if not _sistema_iniciado:
         iniciar_sistema({})
 
-    # Paso 1. Reloj: avanza una unidad de tiempo
+    # Paso 1. Reloj
     _reloj += 1
     procesos._sincronizar_reloj(_reloj)
     disco._sincronizar_reloj(_reloj)
 
-    # Paso 2. Llegadas: incorpora los nuevos procesos programados
+    # Paso 2. Llegadas
     _procesar_llegadas_hasta(_reloj)
 
-    # Paso 3. E/S terminada: avanza disco y despierta procesos bloqueados por E/S o página
+    # Paso 3. E/S terminada
     disco.avanzar_tick_disco(_reloj)
     procesos.procesar_interrupciones_bloqueo()
 
-    # Paso 4. Planificador: selecciona y despacha procesos según urgencia
+    # Paso 4. Planificador
     procesos.planificar_cpus(_reloj)
 
-    # Paso 5. Ejecución: ejecuta 1 tick por cada CPU
+    # Paso 5. Ejecución
     procesos.ejecutar_instrucciones_cpus(_reloj)
 
-    # Paso 6. Vigilancia: detecta interbloqueos y aplica envejecimiento
+    # Paso 6. Vigilancia
     sincronizacion.detectar_interbloqueo()
     procesos.aplicar_vigilancia()
 
-    # Paso 7. Métricas: actualiza los indicadores del sistema
+    # Paso 7. Métricas
     _ultimo_resumen_metricas = procesos.metricas_planificacion()
 
 
 def ejecutar_ticks(n: int) -> None:
     """Ejecuta n ciclos consecutivos de tick()."""
     if n < 0:
-        raise ErrorSistema("La cantidad de ticks a ejecutar no puede ser negativa.")
+        lanzar_error_sistema(
+            "La cantidad de ticks a ejecutar no puede ser negativa.", modulo="kernel"
+        )
     for _ in range(n):
         tick()
 
@@ -186,7 +189,7 @@ def reloj_actual() -> int:
 
 
 def resumen_sistema() -> dict:
-    """Devuelve un resumen instantáneo del estado global del servidor."""
+    """Consolida los datos instantáneos de procesos, memoria y archivos."""
     estado_mem = memoria.estado_memoria()
     estado_fs = archivos.fs_estado_disco()
     return {
@@ -204,5 +207,6 @@ def apagar_sistema() -> dict:
     resumen["metricas_planificacion"] = procesos.metricas_planificacion()
     resumen["metricas_memoria"] = memoria.metricas_memoria()
     resumen["metricas_disco"] = disco.metricas_disco()
+    resumen["resumen_errores"] = errores.resumen_errores()
     _sistema_iniciado = False
     return resumen

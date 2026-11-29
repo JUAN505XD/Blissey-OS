@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .errores import ErrorSistema
+from .errores import lanzar_error_sistema
 
 _UMBRAL_ENVEJECIMIENTO_DISCO = 140
 
@@ -13,7 +13,7 @@ _tam_bloque: int = 512
 _cache_bloques: int = 8
 
 _posicion_cabezal: int = 0
-_direccion_cabezal: int = 1  # 1: ascendente, -1: descendente
+_direccion_cabezal: int = 1
 _desplazamiento_total: int = 0
 _solicitudes_atendidas: int = 0
 _cola: list[dict] = []
@@ -21,7 +21,7 @@ _solicitud_activa: Optional[dict] = None
 _siguiente_id: int = 1
 _reloj_ref: int = 0
 
-_cache: list[int] = []  # lista LRU de bloques cacheados
+_cache: list[int] = []
 _cache_aciertos: int = 0
 _cache_fallos: int = 0
 
@@ -75,13 +75,14 @@ def _ordenar_indices_look(pendientes: list[dict], pos_inicial: int, dir_inicial:
     if not pendientes:
         return []
 
-    # Priorizar solicitudes con espera prolongada para evitar inanición (< 200 ticks)
     urgentes = [
         idx
         for idx, req in enumerate(pendientes)
         if (_reloj_ref - req["tick_llegada"]) >= _UMBRAL_ENVEJECIMIENTO_DISCO
     ]
-    urgentes.sort(key=lambda i: (pendientes[i]["tick_llegada"], abs(pendientes[i]["bloque"] - pos_inicial)))
+    urgentes.sort(
+        key=lambda i: (pendientes[i]["tick_llegada"], abs(pendientes[i]["bloque"] - pos_inicial))
+    )
 
     restantes = [idx for idx in range(len(pendientes)) if idx not in urgentes]
     if not restantes:
@@ -94,11 +95,7 @@ def _ordenar_indices_look(pendientes: list[dict], pos_inicial: int, dir_inicial:
     min_b = min(bloques_restantes)
     max_b = max(bloques_restantes)
 
-    # Elegir dirección hacia el extremo más cercano para minimizar desplazamiento total
-    if abs(cabezal - min_b) <= abs(max_b - cabezal):
-        direccion = -1
-    else:
-        direccion = 1
+    direccion = -1 if abs(cabezal - min_b) <= abs(max_b - cabezal) else 1
 
     arriba = sorted(
         [i for i in restantes if pendientes[i]["bloque"] >= cabezal],
@@ -109,11 +106,7 @@ def _ordenar_indices_look(pendientes: list[dict], pos_inicial: int, dir_inicial:
         key=lambda i: (-pendientes[i]["bloque"], pendientes[i]["id"]),
     )
 
-    if direccion >= 0:
-        recorrido = arriba + abajo
-    else:
-        recorrido = abajo + arriba
-
+    recorrido = (arriba + abajo) if direccion >= 0 else (abajo + arriba)
     return urgentes + recorrido
 
 
@@ -124,9 +117,17 @@ def encolar_solicitud_disco(pid: int, bloque: int, operacion: str = "L") -> int:
     blk = int(bloque)
     op = str(operacion).upper()
     if blk < 0 or blk >= _bloques_disco:
-        raise ErrorSistema(f"Bloque de disco {blk} fuera de rango [0, {_bloques_disco - 1}].")
+        lanzar_error_sistema(
+            f"Bloque de disco {blk} fuera de rango [0, {_bloques_disco - 1}].",
+            modulo="disco",
+            pid=pid,
+        )
     if op not in ("L", "E"):
-        raise ErrorSistema(f"Operación de disco inválida: {operacion}. Use 'L' o 'E'.")
+        lanzar_error_sistema(
+            f"Operación de disco inválida: {operacion}. Use 'L' o 'E'.",
+            modulo="disco",
+            pid=pid,
+        )
 
     sid = _siguiente_id
     _siguiente_id += 1

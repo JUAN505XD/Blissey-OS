@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .errores import ErrorNoExiste, ErrorPermiso, ErrorSistema, ErrorYaExiste
+from .errores import (
+    ErrorNoExiste,
+    ErrorSistema,
+    lanzar_error_no_existe,
+    lanzar_error_permiso,
+    lanzar_error_sistema,
+    lanzar_error_ya_existe,
+)
 
 _bloques_totales: int = 200
 _tam_bloque: int = 512
@@ -44,27 +51,27 @@ def formatear_disco() -> None:
 def crear_usuario(nombre: str, grupo: str = "usuarios") -> None:
     """Registra un nuevo usuario en el sistema."""
     if not nombre:
-        raise ErrorSistema("El nombre de usuario no puede estar vacío.")
+        lanzar_error_sistema("El nombre de usuario no puede estar vacío.", modulo="archivos")
     if nombre in _usuarios:
-        raise ErrorYaExiste(f"El usuario '{nombre}' ya existe.")
+        lanzar_error_ya_existe("usuario", nombre, modulo="archivos")
     _usuarios[nombre] = grupo
 
 
 def _validar_usuario(usuario: str) -> str:
     if usuario not in _usuarios:
-        raise ErrorNoExiste(f"El usuario '{usuario}' no existe.")
+        lanzar_error_no_existe("usuario", usuario, modulo="archivos")
     return _usuarios[usuario]
 
 
 def _validar_modo_octal(modo: str) -> str:
     m = str(modo).strip()
     if len(m) != 3 or any(c not in "01234567" for c in m):
-        raise ErrorSistema(f"Modo de permisos octal inválido: {modo!r}")
+        lanzar_error_sistema(f"Modo de permisos octal inválido: {modo!r}", modulo="archivos")
     return m
 
 
-def _verificar_permiso(nodo: dict, usuario: str, accion: str) -> None:
-    """Verifica permisos Unix (r=4, w=2, x=1) para propietario, grupo y otros. admin los ignora."""
+def _verificar_permiso(nodo: dict, usuario: str, accion: str, ruta_ref: str = "/") -> None:
+    """Verifica permisos Unix (r=4, w=2, x=1) y delega a lanzar_error_permiso si falla."""
     _validar_usuario(usuario)
     if usuario == "admin":
         return
@@ -81,14 +88,14 @@ def _verificar_permiso(nodo: dict, usuario: str, accion: str) -> None:
 
     mascaras = {"r": 4, "w": 2, "x": 1}
     if (digito & mascaras[accion]) == 0:
-        raise ErrorPermiso(
-            f"Permiso denegado ({accion}) para el usuario '{usuario}' sobre recurso modo {modo}."
-        )
+        lanzar_error_permiso(usuario=usuario, recurso=ruta_ref, accion=accion, modo=modo)
 
 
 def _normalizar_partes(ruta: str) -> list[str]:
     if not ruta or not ruta.startswith("/"):
-        raise ErrorSistema(f"La ruta debe ser absoluta (empezar por '/'): {ruta!r}")
+        lanzar_error_sistema(
+            f"La ruta debe ser absoluta (empezar por '/'): {ruta!r}", modulo="archivos"
+        )
     partes = [p for p in ruta.split("/") if p and p != "."]
     resultado: list[str] = []
     for p in partes:
@@ -115,10 +122,14 @@ def _combinar_ruta(base_partes: list[str], destino: str) -> list[str]:
     return combinadas
 
 
-def _buscar_nodo(ruta: str, seguir_ultimo_enlace: bool = True, profundidad: int = 0) -> tuple[dict, Optional[dict], str]:
+def _buscar_nodo(
+    ruta: str, seguir_ultimo_enlace: bool = True, profundidad: int = 0
+) -> tuple[dict, Optional[dict], str]:
     """Navega el árbol de directorios y devuelve (nodo, padre, nombre_final)."""
     if profundidad > 16:
-        raise ErrorSistema("Demasiados niveles de enlaces simbólicos (bucle detectado).")
+        lanzar_error_sistema(
+            "Demasiados niveles de enlaces simbólicos (bucle detectado).", modulo="archivos"
+        )
 
     partes = _normalizar_partes(ruta)
     if not partes:
@@ -130,9 +141,9 @@ def _buscar_nodo(ruta: str, seguir_ultimo_enlace: bool = True, profundidad: int 
     for idx, nombre in enumerate(partes):
         es_ultimo = idx == (len(partes) - 1)
         if actual["tipo"] != "directorio":
-            raise ErrorNoExiste(f"Componente de ruta no es un directorio: '{nombre}'.")
+            lanzar_error_no_existe("directorio", nombre, modulo="archivos")
         if nombre not in actual["hijos"]:
-            raise ErrorNoExiste(f"La ruta '{ruta}' no existe.")
+            lanzar_error_no_existe("ruta", ruta, modulo="archivos")
 
         padre = actual
         actual = actual["hijos"][nombre]
@@ -140,22 +151,26 @@ def _buscar_nodo(ruta: str, seguir_ultimo_enlace: bool = True, profundidad: int 
         if actual["tipo"] == "enlace" and (not es_ultimo or seguir_ultimo_enlace):
             destino_partes = _combinar_ruta(partes[:idx], actual["destino"])
             ruta_destino = "/" + "/".join(destino_partes)
-            return _buscar_nodo(ruta_destino, seguir_ultimo_enlace=True, profundidad=profundidad + 1)
+            return _buscar_nodo(
+                ruta_destino, seguir_ultimo_enlace=True, profundidad=profundidad + 1
+            )
 
     return actual, padre, partes[-1]
 
 
-def _obtener_padre_y_nombre(ruta: str) -> tuple[dict, str, list[str]]:
+def _obtener_padre_y_nombre(ruta: str) -> tuple[dict, str, str]:
     """Resuelve el directorio padre donde se creará un nuevo nodo."""
     partes = _normalizar_partes(ruta)
     if not partes:
-        raise ErrorYaExiste("El directorio raíz '/' ya existe.")
+        lanzar_error_ya_existe("directorio raíz", "/", modulo="archivos")
     nombre = partes[-1]
     ruta_padre = "/" + "/".join(partes[:-1])
     padre, _, _ = _buscar_nodo(ruta_padre, seguir_ultimo_enlace=True)
     if padre["tipo"] != "directorio":
-        raise ErrorSistema(f"El destino padre '{ruta_padre}' no es un directorio.")
-    return padre, nombre, partes
+        lanzar_error_sistema(
+            f"El destino padre '{ruta_padre}' no es un directorio.", modulo="archivos"
+        )
+    return padre, nombre, ruta_padre
 
 
 def _asignar_bloques(cantidad: int) -> list[int]:
@@ -164,8 +179,9 @@ def _asignar_bloques(cantidad: int) -> list[int]:
         return []
     disponibles = _bloques_totales - len(_bloques_usados)
     if cantidad > disponibles:
-        raise ErrorSistema(
-            f"Espacio insuficiente en disco: se requieren {cantidad} bloques y hay {disponibles}."
+        lanzar_error_sistema(
+            f"Espacio insuficiente en disco: se requieren {cantidad} bloques y hay {disponibles}.",
+            modulo="archivos",
         )
     asignados: list[int] = []
     for b in range(_bloques_totales):
@@ -185,11 +201,11 @@ def _liberar_bloques(bloques: list[int]) -> None:
 def fs_mkdir(ruta: str, usuario: str) -> None:
     """Crea un nuevo directorio verificando permisos de escritura en el padre."""
     grupo = _validar_usuario(usuario)
-    padre, nombre, _ = _obtener_padre_y_nombre(ruta)
-    _verificar_permiso(padre, usuario, "w")
+    padre, nombre, ruta_padre = _obtener_padre_y_nombre(ruta)
+    _verificar_permiso(padre, usuario, "w", ruta_ref=ruta_padre)
 
     if nombre in padre["hijos"]:
-        raise ErrorYaExiste(f"Ya existe '{nombre}' en el directorio destino.")
+        lanzar_error_ya_existe("recurso", ruta, modulo="archivos")
 
     padre["hijos"][nombre] = _crear_nodo_directorio(usuario, grupo, "755")
 
@@ -203,8 +219,8 @@ def fs_escribir(ruta: str, contenido: str, usuario: str, agregar: bool = False) 
     try:
         nodo, _, _ = _buscar_nodo(ruta, seguir_ultimo_enlace=True)
         if nodo["tipo"] != "archivo":
-            raise ErrorSistema(f"'{ruta}' no es un archivo regular.")
-        _verificar_permiso(nodo, usuario, "w")
+            lanzar_error_sistema(f"'{ruta}' no es un archivo regular.", modulo="archivos")
+        _verificar_permiso(nodo, usuario, "w", ruta_ref=ruta)
 
         texto_final = (nodo["contenido"] + datos_nuevos) if agregar else datos_nuevos
         tam_final = len(texto_final.encode("utf-8"))
@@ -225,16 +241,15 @@ def fs_escribir(ruta: str, contenido: str, usuario: str, agregar: bool = False) 
         return bytes_escritos
 
     except ErrorNoExiste:
-        # Si la ruta es un enlace simbólico roto, no crear encima como archivo nuevo
         try:
             enlace, _, _ = _buscar_nodo(ruta, seguir_ultimo_enlace=False)
             if enlace["tipo"] == "enlace":
-                raise ErrorNoExiste(f"El destino del enlace simbólico '{ruta}' no existe.")
+                lanzar_error_no_existe("destino de enlace simbólico", ruta, modulo="archivos")
         except ErrorNoExiste:
             pass
 
-        padre, nombre, _ = _obtener_padre_y_nombre(ruta)
-        _verificar_permiso(padre, usuario, "w")
+        padre, nombre, ruta_padre = _obtener_padre_y_nombre(ruta)
+        _verificar_permiso(padre, usuario, "w", ruta_ref=ruta_padre)
 
         tam_final = bytes_escritos
         bloques_req = (tam_final + _tam_bloque - 1) // _tam_bloque if tam_final > 0 else 0
@@ -257,8 +272,8 @@ def fs_leer(ruta: str, usuario: str) -> str:
     _validar_usuario(usuario)
     nodo, _, _ = _buscar_nodo(ruta, seguir_ultimo_enlace=True)
     if nodo["tipo"] != "archivo":
-        raise ErrorSistema(f"'{ruta}' no es un archivo regular.")
-    _verificar_permiso(nodo, usuario, "r")
+        lanzar_error_sistema(f"'{ruta}' no es un archivo regular.", modulo="archivos")
+    _verificar_permiso(nodo, usuario, "r", ruta_ref=ruta)
     return nodo["contenido"]
 
 
@@ -267,9 +282,9 @@ def fs_listar(ruta: str, usuario: str) -> list:
     _validar_usuario(usuario)
     nodo, _, nombre = _buscar_nodo(ruta, seguir_ultimo_enlace=True)
     if nodo["tipo"] == "directorio":
-        _verificar_permiso(nodo, usuario, "r")
+        _verificar_permiso(nodo, usuario, "r", ruta_ref=ruta)
         return sorted(nodo["hijos"].keys())
-    _verificar_permiso(nodo, usuario, "r")
+    _verificar_permiso(nodo, usuario, "r", ruta_ref=ruta)
     return [nombre]
 
 
@@ -286,12 +301,14 @@ def fs_eliminar(ruta: str, usuario: str, recursivo: bool = False) -> None:
     _validar_usuario(usuario)
     nodo, padre, nombre = _buscar_nodo(ruta, seguir_ultimo_enlace=False)
     if padre is None:
-        raise ErrorPermiso("No se puede eliminar el directorio raíz '/'.")
+        lanzar_error_permiso(usuario=usuario, recurso="/", accion="w", modo=_raiz["modo"])
 
-    _verificar_permiso(padre, usuario, "w")
+    _verificar_permiso(padre, usuario, "w", ruta_ref=ruta)
 
     if nodo["tipo"] == "directorio" and nodo["hijos"] and not recursivo:
-        raise ErrorSistema(f"El directorio '{ruta}' no está vacío; use recursivo=True.")
+        lanzar_error_sistema(
+            f"El directorio '{ruta}' no está vacío; use recursivo=True.", modulo="archivos"
+        )
 
     _liberar_subarbol(nodo)
     del padre["hijos"][nombre]
@@ -304,7 +321,7 @@ def fs_chmod(ruta: str, modo: str, usuario: str) -> None:
     nodo, _, _ = _buscar_nodo(ruta, seguir_ultimo_enlace=True)
 
     if usuario != "admin" and usuario != nodo["propietario"]:
-        raise ErrorPermiso(f"Solo el propietario o admin pueden cambiar permisos de '{ruta}'.")
+        lanzar_error_permiso(usuario=usuario, recurso=ruta, accion="chmod", modo=nodo["modo"])
 
     nodo["modo"] = modo_ok
 
@@ -312,11 +329,11 @@ def fs_chmod(ruta: str, modo: str, usuario: str) -> None:
 def fs_enlace_simbolico(destino: str, ruta_enlace: str, usuario: str) -> None:
     """Crea un enlace simbólico apuntando a 'destino' en 'ruta_enlace'."""
     grupo = _validar_usuario(usuario)
-    padre, nombre, _ = _obtener_padre_y_nombre(ruta_enlace)
-    _verificar_permiso(padre, usuario, "w")
+    padre, nombre, ruta_padre = _obtener_padre_y_nombre(ruta_enlace)
+    _verificar_permiso(padre, usuario, "w", ruta_ref=ruta_padre)
 
     if nombre in padre["hijos"]:
-        raise ErrorYaExiste(f"La ruta de enlace '{ruta_enlace}' ya existe.")
+        lanzar_error_ya_existe("enlace", ruta_enlace, modulo="archivos")
 
     padre["hijos"][nombre] = {
         "tipo": "enlace",
@@ -376,6 +393,6 @@ def _validar_acceso_directorio(ruta: str, usuario: str) -> str:
     ruta_norm = "/" + "/".join(partes)
     nodo, _, _ = _buscar_nodo(ruta_norm, seguir_ultimo_enlace=True)
     if nodo["tipo"] != "directorio":
-        raise ErrorSistema(f"'{ruta}' no es un directorio.")
-    _verificar_permiso(nodo, usuario, "x")
+        lanzar_error_sistema(f"'{ruta}' no es un directorio.", modulo="archivos")
+    _verificar_permiso(nodo, usuario, "x", ruta_ref=ruta_norm)
     return ruta_norm

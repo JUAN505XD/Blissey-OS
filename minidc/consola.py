@@ -5,7 +5,12 @@ from __future__ import annotations
 import shlex
 
 from . import archivos, disco, errores, kernel, memoria, procesos, sincronizacion
-from .errores import ErrorSistema, lanzar_error_no_existe, lanzar_error_sistema
+from .errores import (
+    ErrorSistema,
+    lanzar_error_no_existe,
+    lanzar_error_permiso,
+    lanzar_error_sistema,
+)
 
 _directorios_usuario: dict[str, str] = {"admin": "/"}
 _historiales_usuario: dict[str, list[str]] = {"admin": []}
@@ -19,7 +24,7 @@ def _reiniciar_modulo() -> None:
 
 
 def _registrar_directorio_usuario(usuario: str) -> str:
-    """Asigna una ubicación independiente para cada usuario."""
+    """Asigna una ubicación independiente para cada usuario registrado."""
     if usuario not in _directorios_usuario:
         if usuario == "admin":
             _directorios_usuario[usuario] = "/"
@@ -30,6 +35,13 @@ def _registrar_directorio_usuario(usuario: str) -> str:
             except ErrorSistema:
                 _directorios_usuario[usuario] = "/"
     return _directorios_usuario[usuario]
+
+
+def cambiar_usuario(usuario: str) -> str:
+    """Valida que el usuario exista en archivos y prepara su sesión y directorio."""
+    archivos.validar_usuario(usuario)
+    _registrar_directorio_usuario(usuario)
+    return usuario
 
 
 def directorio_actual(usuario: str = "admin") -> str:
@@ -180,14 +192,20 @@ def _manejar_echo(tokens: list[str], usuario: str) -> str:
 def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
     """Ejecuta un comando delegando a su módulo y captura ErrorSistema con prefijo Error:."""
     texto = linea.strip()
-    _registrar_directorio_usuario(usuario)
-    _historiales_usuario.setdefault(usuario, []).append(texto)
-
-    if not texto:
-        return ""
 
     try:
-        tokens = shlex.split(texto)
+        archivos.validar_usuario(usuario)
+        _registrar_directorio_usuario(usuario)
+        _historiales_usuario.setdefault(usuario, []).append(texto)
+
+        if not texto:
+            return ""
+
+        try:
+            tokens = shlex.split(texto.replace("\\", "/"))
+        except ValueError as exc:
+            lanzar_error_sistema(f"Sintaxis de comando inválida: {exc}", modulo="consola")
+
         cmd = tokens[0].lower()
         args = tokens[1:]
 
@@ -346,14 +364,45 @@ def ejecutar_comando(linea: str, usuario: str = "admin") -> str:
             kernel.cargar_escenario(args[0])
             return f"Escenario cargado desde {args[0]}."
 
+        # --- Comandos de Sesión y Usuarios ---
         if cmd == "whoami":
             return usuario
+
+        if cmd in ("users", "usuarios"):
+            usuarios_reg = archivos.listar_usuarios()
+            return "\n".join(f"{u} (grupo: {g})" for u, g in usuarios_reg.items())
+
+        if cmd in ("useradd", "crear_usuario"):
+            if usuario != "admin":
+                lanzar_error_permiso(
+                    usuario=usuario, recurso="/etc/usuarios", accion="w", modo="600"
+                )
+            if len(args) not in (1, 2):
+                lanzar_error_sistema("Uso: useradd <usuario> [grupo]", modulo="consola")
+            nuevo_u = args[0]
+            grupo_u = args[1] if len(args) == 2 else "usuarios"
+            archivos.crear_usuario(nuevo_u, grupo_u)
+            try:
+                archivos.fs_mkdir("/home", "admin")
+            except ErrorSistema:
+                pass
+            try:
+                archivos.fs_mkdir(f"/home/{nuevo_u}", "admin")
+                nodo_h, _, _ = archivos._buscar_nodo(
+                    f"/home/{nuevo_u}", seguir_ultimo_enlace=False
+                )
+                nodo_h["propietario"] = nuevo_u
+                nodo_h["grupo"] = grupo_u
+            except ErrorSistema:
+                pass
+            return f"Usuario '{nuevo_u}' creado en grupo '{grupo_u}'."
 
         if cmd in ("help", "ayuda"):
             return (
                 "Procesos : ps, run/admitir <prog>, kill <pid>, tick [N], top\n"
                 "Recursos : free, df, ipc, metricas, errores, load <escenario.json>\n"
-                "Archivos : pwd, cd, ls [-l], mkdir, touch, cat, echo > / >>, rm [-r], chmod, ln -s, tree, whoami"
+                "Archivos : pwd, cd, ls [-l], mkdir, touch, cat, echo > / >>, rm [-r], chmod, ln -s, tree\n"
+                "Sesión   : whoami, users, useradd <usuario> [grupo], su <usuario>, exit"
             )
 
         lanzar_error_no_existe("comando", cmd, modulo="consola")

@@ -57,10 +57,19 @@ def crear_usuario(nombre: str, grupo: str = "usuarios") -> None:
     _usuarios[nombre] = grupo
 
 
-def _validar_usuario(usuario: str) -> str:
+def validar_usuario(usuario: str) -> str:
+    """Verifica que el usuario exista en el sistema y devuelve su grupo."""
     if usuario not in _usuarios:
         lanzar_error_no_existe("usuario", usuario, modulo="archivos")
     return _usuarios[usuario]
+
+
+def listar_usuarios() -> dict[str, str]:
+    """Devuelve una copia del registro de usuarios y sus grupos."""
+    return dict(_usuarios)
+
+
+_validar_usuario = validar_usuario
 
 
 def _validar_modo_octal(modo: str) -> str:
@@ -72,7 +81,7 @@ def _validar_modo_octal(modo: str) -> str:
 
 def _verificar_permiso(nodo: dict, usuario: str, accion: str, ruta_ref: str = "/") -> None:
     """Verifica permisos Unix (r=4, w=2, x=1) y delega a lanzar_error_permiso si falla."""
-    _validar_usuario(usuario)
+    validar_usuario(usuario)
     if usuario == "admin":
         return
 
@@ -200,7 +209,7 @@ def _liberar_bloques(bloques: list[int]) -> None:
 
 def fs_mkdir(ruta: str, usuario: str) -> None:
     """Crea un nuevo directorio verificando permisos de escritura en el padre."""
-    grupo = _validar_usuario(usuario)
+    grupo = validar_usuario(usuario)
     padre, nombre, ruta_padre = _obtener_padre_y_nombre(ruta)
     _verificar_permiso(padre, usuario, "w", ruta_ref=ruta_padre)
 
@@ -212,7 +221,7 @@ def fs_mkdir(ruta: str, usuario: str) -> None:
 
 def fs_escribir(ruta: str, contenido: str, usuario: str, agregar: bool = False) -> int:
     """Crea o escribe en un archivo y devuelve la cantidad de bytes escritos."""
-    grupo = _validar_usuario(usuario)
+    grupo = validar_usuario(usuario)
     datos_nuevos = str(contenido)
     bytes_escritos = len(datos_nuevos.encode("utf-8"))
 
@@ -269,7 +278,7 @@ def fs_escribir(ruta: str, contenido: str, usuario: str, agregar: bool = False) 
 
 def fs_leer(ruta: str, usuario: str) -> str:
     """Lee y devuelve el contenido de un archivo verificando permisos de lectura."""
-    _validar_usuario(usuario)
+    validar_usuario(usuario)
     nodo, _, _ = _buscar_nodo(ruta, seguir_ultimo_enlace=True)
     if nodo["tipo"] != "archivo":
         lanzar_error_sistema(f"'{ruta}' no es un archivo regular.", modulo="archivos")
@@ -279,7 +288,7 @@ def fs_leer(ruta: str, usuario: str) -> str:
 
 def fs_listar(ruta: str, usuario: str) -> list:
     """Lista los nombres de entradas de un directorio (o el nombre del archivo)."""
-    _validar_usuario(usuario)
+    validar_usuario(usuario)
     nodo, _, nombre = _buscar_nodo(ruta, seguir_ultimo_enlace=True)
     if nodo["tipo"] == "directorio":
         _verificar_permiso(nodo, usuario, "r", ruta_ref=ruta)
@@ -298,7 +307,7 @@ def _liberar_subarbol(nodo: dict) -> None:
 
 def fs_eliminar(ruta: str, usuario: str, recursivo: bool = False) -> None:
     """Elimina un archivo, enlace simbólico o directorio y libera sus bloques."""
-    _validar_usuario(usuario)
+    validar_usuario(usuario)
     nodo, padre, nombre = _buscar_nodo(ruta, seguir_ultimo_enlace=False)
     if padre is None:
         lanzar_error_permiso(usuario=usuario, recurso="/", accion="w", modo=_raiz["modo"])
@@ -316,7 +325,7 @@ def fs_eliminar(ruta: str, usuario: str, recursivo: bool = False) -> None:
 
 def fs_chmod(ruta: str, modo: str, usuario: str) -> None:
     """Cambia los permisos octales de un archivo o directorio (solo propietario o admin)."""
-    _validar_usuario(usuario)
+    validar_usuario(usuario)
     modo_ok = _validar_modo_octal(modo)
     nodo, _, _ = _buscar_nodo(ruta, seguir_ultimo_enlace=True)
 
@@ -328,7 +337,7 @@ def fs_chmod(ruta: str, modo: str, usuario: str) -> None:
 
 def fs_enlace_simbolico(destino: str, ruta_enlace: str, usuario: str) -> None:
     """Crea un enlace simbólico apuntando a 'destino' en 'ruta_enlace'."""
-    grupo = _validar_usuario(usuario)
+    grupo = validar_usuario(usuario)
     padre, nombre, ruta_padre = _obtener_padre_y_nombre(ruta_enlace)
     _verificar_permiso(padre, usuario, "w", ruta_ref=ruta_padre)
 
@@ -388,7 +397,7 @@ def politica_asignacion_archivos() -> str:
 
 def _validar_acceso_directorio(ruta: str, usuario: str) -> str:
     """Valida que 'ruta' exista, sea un directorio y el usuario tenga permiso de ejecución."""
-    _validar_usuario(usuario)
+    validar_usuario(usuario)
     partes = _normalizar_partes(ruta)
     ruta_norm = "/" + "/".join(partes)
     nodo, _, _ = _buscar_nodo(ruta_norm, seguir_ultimo_enlace=True)

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from . import consola, kernel
+from .errores import ErrorSistema
 
 
 def main() -> None:
@@ -33,11 +34,17 @@ def main() -> None:
             continue
         if linea.lower() in ("exit", "salir", "quit"):
             break
-        if linea.startswith("su "):
+        if linea.startswith("su ") or linea == "su":
             partes = linea.split(maxsplit=1)
             if len(partes) == 2 and partes[1].strip():
-                usuario = partes[1].strip()
-                consola._registrar_directorio_usuario(usuario)
+                candidato = partes[1].strip()
+                try:
+                    usuario = consola.cambiar_usuario(candidato)
+                    print(f"Sesión cambiada a '{usuario}' ({consola.directorio_actual(usuario)}).")
+                except ErrorSistema as exc:
+                    print(f"Error: {exc}")
+            else:
+                print("Error: Uso: su <usuario>")
             continue
 
         salida = consola.ejecutar_comando(linea, usuario=usuario)

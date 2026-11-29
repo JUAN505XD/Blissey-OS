@@ -165,8 +165,10 @@ def tick() -> None:
     # Paso 5. Ejecución
     procesos.ejecutar_instrucciones_cpus(_reloj)
 
-    # Paso 6. Vigilancia
-    sincronizacion.detectar_interbloqueo()
+    # Paso 6. Vigilancia (Deadlocks RS2 + Hiperpaginación RM2 + Envejecimiento RP2)
+    if sincronizacion.detectar_interbloqueo():
+        sincronizacion.resolver_interbloqueo()
+    memoria.reaccionar_hiperpaginacion()
     procesos.aplicar_vigilancia()
 
     # Paso 7. Métricas

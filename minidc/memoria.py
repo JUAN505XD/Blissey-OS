@@ -1,4 +1,4 @@
-"""Gestión de memoria virtual paginada para Blissey OS (Prototipo 2: RM1, RM3)."""
+"""Gestión de memoria virtual paginada para Blissey OS (Prototipo 2: RM1, RM2, RM3)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ _accesos: int = 0
 _fallos: int = 0
 _reemplazos: int = 0
 _escrituras_a_swap: int = 0
+_reacciones_hiperpaginacion: int = 0
 _historial_fallos: list[bool] = []
 
 
@@ -24,7 +25,7 @@ def _reiniciar_modulo(marcos_fisicos: int = 16, tam_pagina: int = 256) -> None:
     """Reinicia las estructuras de paginación, marcos físicos y métricas de memoria."""
     global _marcos_totales, _tam_pagina, _marcos_libres, _dueno_marco
     global _tablas_paginas, _orden_lru, _accesos, _fallos, _reemplazos
-    global _escrituras_a_swap, _historial_fallos
+    global _escrituras_a_swap, _reacciones_hiperpaginacion, _historial_fallos
 
     _marcos_totales = max(1, int(marcos_fisicos))
     _tam_pagina = max(1, int(tam_pagina))
@@ -37,6 +38,7 @@ def _reiniciar_modulo(marcos_fisicos: int = 16, tam_pagina: int = 256) -> None:
     _fallos = 0
     _reemplazos = 0
     _escrituras_a_swap = 0
+    _reacciones_hiperpaginacion = 0
     _historial_fallos = []
 
 
@@ -229,23 +231,60 @@ def estado_memoria() -> dict:
 
 
 def metricas_memoria() -> dict:
-    """Devuelve las métricas acumuladas de accesos, fallos y reemplazos de página."""
+    """Devuelve las métricas acumuladas y recientes de accesos, fallos y reacciones."""
     tasa = (_fallos / _accesos) if _accesos > 0 else 0.0
+    ventana = _historial_fallos[-20:]
+    tasa_reciente = (sum(1 for f in ventana if f) / len(ventana)) if ventana else 0.0
     return {
         "accesos": _accesos,
         "fallos_pagina": _fallos,
         "tasa_fallos": round(tasa, 4),
+        "tasa_fallos_reciente": round(tasa_reciente, 4),
         "reemplazos": _reemplazos,
         "escrituras_a_swap": _escrituras_a_swap,
+        "reacciones_hiperpaginacion": _reacciones_hiperpaginacion,
     }
 
 
 def detectar_hiperpaginacion() -> bool:
     """Detecta hiperpaginación (thrashing) cuando la tasa reciente de fallos supera el 50%."""
-    ventana = _historial_fallos[-20:]
-    if len(ventana) < 8:
+    ventana = _historial_fallos[-16:]
+    if len(ventana) < 6:
         return False
     return (sum(1 for f in ventana if f) / len(ventana)) > 0.50
+
+
+def reaccionar_hiperpaginacion() -> bool:
+    """Reduce la contención y amplía cuotas de marcos al detectar hiperpaginación (RM2)."""
+    global _reacciones_hiperpaginacion
+    from . import procesos
+
+    if not detectar_hiperpaginacion():
+        return False
+
+    _reacciones_hiperpaginacion += 1
+
+    activos_en_ram = [
+        pid
+        for pid in _tablas_paginas
+        if pid in procesos._procesos and procesos._procesos[pid]["estado"] != "TERMINADO"
+    ]
+
+    if len(activos_en_ram) >= 2:
+        victima = min(
+            activos_en_ram,
+            key=lambda p: (procesos._procesos[p]["prioridad"], -p),
+        )
+        procesos.bloquear_proceso(victima, ticks_bloqueo=55, motivo="HIPERPAGINACION")
+        liberar_memoria(victima)
+        activos_en_ram.remove(victima)
+
+    for pid in activos_en_ram:
+        pcb = procesos._procesos.get(pid)
+        if pcb is not None:
+            pcb["cuota_marcos"] = min(_marcos_totales, int(pcb["cuota_marcos"]) + 2)
+
+    return True
 
 
 def politica_reemplazo() -> str:

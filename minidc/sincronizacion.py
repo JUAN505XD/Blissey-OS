@@ -193,26 +193,56 @@ def _construir_grafo_espera() -> dict[int, set[int]]:
     return grafo
 
 
-def detectar_interbloqueo(resolver: bool = True) -> list[list[int]]:
-    """Detecta ciclos en el grafo de espera (RS2) y recupera el sistema abortando una víctima."""
-    global _interbloqueos_detectados, _interbloqueos_resueltos
+def detectar_interbloqueo() -> list[list[int]]:
+    """Detecta y devuelve todos los ciclos activos en el grafo de espera (RS2)."""
+    global _interbloqueos_detectados
+
+    grafo = _construir_grafo_espera()
+    visitados: set[int] = set()
+    ciclos_encontrados: list[list[int]] = []
+
+    def dfs(nodo: int, camino: list[int]) -> None:
+        visitados.add(nodo)
+        camino.append(nodo)
+        for vecino in sorted(grafo.get(nodo, set())):
+            if vecino in camino:
+                ciclo = camino[camino.index(vecino) :]
+                if ciclo not in ciclos_encontrados:
+                    ciclos_encontrados.append(ciclo)
+            elif vecino not in visitados:
+                dfs(vecino, camino)
+        camino.pop()
+
+    for nodo in sorted(grafo.keys()):
+        if nodo not in visitados:
+            dfs(nodo, [])
+
+    if ciclos_encontrados:
+        _interbloqueos_detectados += len(ciclos_encontrados)
+
+    return ciclos_encontrados
+
+
+def resolver_interbloqueo() -> list[int]:
+    """Resuelve los interbloqueos activos abortando la víctima de menor prioridad en cada ciclo (RS2)."""
+    global _interbloqueos_resueltos
     from . import procesos
 
-    ciclos_encontrados: list[list[int]] = []
+    victimas_abortadas: list[int] = []
 
     while True:
         grafo = _construir_grafo_espera()
         visitados: set[int] = set()
         ciclo_actual: Optional[list[int]] = None
 
-        def dfs(nodo: int, camino: list[int]) -> Optional[list[int]]:
+        def dfs_unico(nodo: int, camino: list[int]) -> Optional[list[int]]:
             visitados.add(nodo)
             camino.append(nodo)
             for vecino in sorted(grafo.get(nodo, set())):
                 if vecino in camino:
                     return camino[camino.index(vecino) :]
                 if vecino not in visitados:
-                    res = dfs(vecino, camino)
+                    res = dfs_unico(vecino, camino)
                     if res is not None:
                         return res
             camino.pop()
@@ -220,17 +250,11 @@ def detectar_interbloqueo(resolver: bool = True) -> list[list[int]]:
 
         for nodo in sorted(grafo.keys()):
             if nodo not in visitados:
-                ciclo_actual = dfs(nodo, [])
+                ciclo_actual = dfs_unico(nodo, [])
                 if ciclo_actual is not None:
                     break
 
         if ciclo_actual is None:
-            break
-
-        ciclos_encontrados.append(list(ciclo_actual))
-        _interbloqueos_detectados += 1
-
-        if not resolver:
             break
 
         victima = min(
@@ -247,9 +271,10 @@ def detectar_interbloqueo(resolver: bool = True) -> list[list[int]]:
             }
         )
         _interbloqueos_resueltos += 1
+        victimas_abortadas.append(victima)
         procesos.terminar_proceso(victima)
 
-    return ciclos_encontrados
+    return victimas_abortadas
 
 
 def estado_sincronizacion() -> dict:

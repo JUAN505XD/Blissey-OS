@@ -1,0 +1,58 @@
+{
+  "config": {
+    "num_cpus": 2,
+    "marcos_fisicos": 16,
+    "tam_pagina": 256,
+    "bloques_disco": 200,
+    "tam_bloque": 512,
+    "cache_bloques": 8
+  },
+  "usuarios": ["medico_a", "enfermeria_b"],
+  "semaforos": {
+    "historia_clinica": 1,
+    "quirofano": 1
+  },
+  "catalogo": {
+    "observacion_larga": {
+      "memoria_bytes": 2048,
+      "cuota_marcos": 4,
+      "prioridad": 0,
+      "programa": [
+        ["MEM", 0],
+        ["CPU", 15],
+        ["ES", 45],
+        ["CPU", 10]
+      ]
+    },
+    "triage_rojo": {
+      "memoria_bytes": 1024,
+      "cuota_marcos": 3,
+      "prioridad": 3,
+      "programa": [
+        ["WAIT", "historia_clinica"],
+        ["MEM", 64],
+        ["CPU", 3],
+        ["ES", 12],
+        ["SIGNAL", "historia_clinica"],
+        ["CPU", 2]
+      ]
+    },
+    "web": {
+      "memoria_bytes": 1024,
+      "cuota_marcos": 3,
+      "prioridad": 2,
+      "programa": [
+        ["WAIT", "historia_clinica"],
+        ["MEM", 128],
+        ["CPU", 2],
+        ["SIGNAL", "historia_clinica"]
+      ]
+    }
+  },
+  "llegadas": [
+    {"tick": 0, "programa": "observacion_larga", "usuario": "enfermeria_b"},
+    {"tick": 2, "programa": "triage_rojo", "usuario": "medico_a"},
+    {"tick": 4, "programa": "web", "usuario": "medico_a"},
+    {"tick": 8, "programa": "web", "usuario": "medico_a"}
+  ]
+}
